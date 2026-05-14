@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>com.liene_bot.shopify_watch</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/bin/bash</string>
+      <string>/Users/gabrielvitti/AutoPrinter/scripts/shopify_watch.sh</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>60</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Users/gabrielvitti/AutoPrinter/logs/shopify_watch.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/gabrielvitti/AutoPrinter/logs/shopify_watch.err.log</string>
+  </dict>
+</plist>

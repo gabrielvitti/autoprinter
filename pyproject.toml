@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "liene-bot"
+version = "0.1.0"
+description = "Liene Photo sticker printing automation"
+readme = "setup.md"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy<2",
+  "pyautogui==0.9.54",
+  "opencv-python==4.9.0.80",
+  "PyYAML==6.0.1",
+  "pynput==1.7.6",
+  "pytesseract==0.3.10",
+]
+
+[project.scripts]
+liene = "liene_bot.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,112 @@
+app_name: "Liene Photo"
+process_name: "LienePhoto"
+app_path: "C:\\Program Files\\Liene Photo\\bin\\LienePhoto.exe"
+default_root: "incoming"
+
+template_threshold: 0.8
+popup_threshold: 0.9
+
+safety:
+  panic_on_mouse_move: false
+  mouse_min_pixels: 12
+  mouse_grace_seconds: 0.6
+  panic_on_q: true
+  keyboard_grace_seconds: 0.25
+  remove_watch_task_on_panic: false
+
+action_delay: 0.2
+click_pause: 0.1
+typing_interval: 0.002
+post_upload_delay: 0.5
+upload2_delay: 1.0
+go_to_folder_delay: 0.5
+app_activate_delay: 0.5
+
+find:
+  retries: 5
+  retry_delay: 1
+
+start:
+  delay: 0
+  retry_delay: 0
+  timeout: 0
+
+slider_percent: 0.15
+skip_print: false
+
+timeouts:
+  upload: 20
+  upload_start: 1
+  upload_done: 45
+  upload_poll: 1
+  make_it: 20
+  border_track_delay: 4
+  preview: 25
+  print_wait: 163
+  checkmark_timeout: 60
+  checkmark_poll: 1
+  post_back_delay: 0.02
+  print_start: 30
+  print_end: 360
+
+paths:
+  templates:
+    upload: "templates/main/upload.png"
+    uploadv2: "templates/main/uploadv2.png"
+    upload2: "templates/main/upload2.png"
+    saveit: "templates/main/saveit.png"
+    make_it: "templates/main/make_it.png"
+    plus: "templates/main/plus.png"
+    quantity_plus: "templates/main/quantity_plus.PNG"
+    quantity_minus: "templates/main/quantity_minus.PNG"
+    cut: "templates/main/cut.png"
+    border_track: "templates/main/border_track.png"
+    center: "templates/main/center.png"
+    printing: "templates/main/printing.png"
+    link: "templates/main/link.png"
+    confirm_link: "templates/main/confirm_link.png"
+    height: "templates/main/height.png"
+    x_pos: "templates/main/x_pos.png"
+    y_pos: "templates/main/y_pos.png"
+    loading: "templates/main/loading.png"
+    checkmark: "templates/main/checkmark.png"
+    back: "templates/main/back.png"
+    later: "templates/main/later.png"
+    print_stuck_x: "templates/main/print_stuck_x.png"
+    add_background: "templates/main/add_background.PNG"
+    use_it: "templates/main/use_it.png"
+    make_it_popup_x: "templates/main/make_it_popup_x.png"
+    crop_x: "templates/main/crop_x.PNG"
+    image_dimension_check: "templates/main/image_dimension_check.PNG"
+    correct_border_track_value: "templates/main/correct_border_value.PNG"
+
+logging:
+  log_dir: "~/.liene_bot/logs"
+
+file_handling:
+  after_print: "delete"
+
+notifications:
+  later_url: ""
+  tesseract_path: "C:\\Program Files\\Tesseract-OCR\\tesseract.exe"
+
+shopify:
+  domain: ""
+  access_token: ""
+  api_version: "2024-10"
+  assets_namespace: "custom"
+  assets_key: "generated_sheets"
+  assets_note_key: "custom.generated_sheets"
+  use_metafields: true
+  printed_tag: "Stickers Printed"
+  printed_namespace: "print"
+  printed_key: "printed"
+  printed_at_key: "printed_at"
+  progress_namespace: "print"
+  progress_key: "progress"
+  plan_namespace: "print"
+  plan_key: "plan"
+  printed_urls_namespace: "print"
+  printed_urls_key: "printed_urls"
+  required_tags:
+    - "Generations Completed"

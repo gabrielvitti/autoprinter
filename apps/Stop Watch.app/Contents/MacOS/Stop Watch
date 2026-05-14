@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+"/Users/gabrielvitti/AutoPrinter/scripts/stop_watch.sh"
