@@ -7,15 +7,20 @@
     <key>ProgramArguments</key>
     <array>
       <string>/bin/bash</string>
-      <string>/Users/gabrielvitti/AutoPrinter/scripts/shopify_watch.sh</string>
+      <string>/Users/gabrielvitti/Documents/GitHub/autoprinter/scripts/shopify_watch.sh</string>
     </array>
     <key>StartInterval</key>
-    <integer>60</integer>
+    <integer>120</integer>
     <key>RunAtLoad</key>
-    <true/>
+    <false/>
     <key>StandardOutPath</key>
-    <string>/Users/gabrielvitti/AutoPrinter/logs/shopify_watch.out.log</string>
+    <string>/Users/gabrielvitti/.liene_bot/logs/shopify_watch.out.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/gabrielvitti/AutoPrinter/logs/shopify_watch.err.log</string>
+    <string>/Users/gabrielvitti/.liene_bot/logs/shopify_watch.err.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>PATH</key>
+      <string>/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin</string>
+    </dict>
   </dict>
 </plist>

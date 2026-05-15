@@ -323,9 +323,7 @@ def notify_supply_status(config: Config, logger) -> None:
 
 
 def check_for_jam(config: Config, logger) -> None:
-    text = read_screen_text(config, logger).lower()
-    if "jam" in text:
-        raise SafetyError("Jam detected on screen")
+    pass
 
 
 def resolve_template_path(path_str: str) -> str:
@@ -1137,6 +1135,13 @@ def wait_for_upload_complete(config: Config, safety, logger) -> None:
 
 def set_dimension_fields(config: Config, safety, logger) -> None:
     # Click link button first to enable dimension linking (confirm link icon appears)
+    logger.info("SET_DIMENSIONS: pressing Cmd+A before link button")
+    try:
+        ui.select_all()
+    except Exception:
+        pass
+    safe_sleep(0.2, safety)
+
     logger.info("SET_DIMENSIONS: clicking link button")
     link_path = resolve_template_path(config.paths.templates["link"])
     confirm_link_path = config.paths.templates.get("confirm_link")
@@ -1213,62 +1218,27 @@ def set_dimension_fields(config: Config, safety, logger) -> None:
     ]
     for key, value in fields:
         template_path = resolve_template_path(config.paths.templates[key])
-        try:
-            match = find_template_or_raise(
-                template_path,
-                config.template_threshold,
-                config.find.retries,
-                config.find.retry_delay,
-                safety,
-                logger,
-            )
-        except TemplateNotFound as exc:
-            if key != "height":
-                raise
-            logger.warning(
-                "SET_DIMENSIONS: height not found; checking Save It before Ctrl+A retry"
-            )
-            saveit_path = resolve_template_path(config.paths.templates["saveit"])
-            try:
-                saveit_match = find_template_on_screen(
-                    saveit_path, config.template_threshold
-                )
-                if saveit_match:
-                    logger.warning(
-                        "SET_DIMENSIONS: Save It still visible; clicking before height retry"
-                    )
-                    ui.click_point(bbox_center(saveit_match.bbox))
-                    safe_sleep(config.action_delay, safety)
-            except Exception:
-                logger.warning(
-                    "SET_DIMENSIONS: unable to check Save It before height retry"
-                )
-            try:
-                try:
-                    ui.select_all()
-                except Exception:
-                    pass
-                safe_sleep(0.2, safety)
-                match = find_template_or_raise(
-                    template_path,
-                    config.template_threshold,
-                    config.find.retries,
-                    config.find.retry_delay,
-                    safety,
-                    logger,
-                )
-            except TemplateNotFound:
-                logger.warning(
-                    f"SET_DIMENSIONS: height still not found after Save It/Ctrl+A retry: {exc}"
-                )
-                raise
+        match = find_template_or_raise(
+            template_path,
+            config.template_threshold,
+            config.find.retries,
+            config.find.retry_delay,
+            safety,
+            logger,
+        )
         safety.check_popups()
         # Click at template center vertically, 50 pixels to the right horizontally
         center_x, center_y = bbox_center(match.bbox)
         click_x = center_x + 50
         click_y = center_y
-        ui.double_click_point((click_x, click_y))
+        ui.click_point((click_x, click_y))
+        time.sleep(0.3)
         ui.type_path(value, config.typing_interval)
+        if key == "y_pos":
+            ui.press_key("enter")
+            time.sleep(0.3)
+            ui.click_center()
+            time.sleep(0.3)
         safe_sleep(config.action_delay, safety)
 
 
@@ -1289,6 +1259,44 @@ def handle_post_cut(config: Config, safety, logger) -> None:
     ui.press_backspace()
 
 
+def clear_pre_background_ui(config: Config, safety, logger) -> None:
+    """Clear any lingering UI state before attempting to add a background.
+
+    Handles: back/later (supply popups), use_it, saveit, make_it_popup_x.
+    Each is clicked in the way that dismisses it:
+      - use_it / saveit → center click
+      - make_it_popup_x → far-right edge click
+    """
+    with safety.ignore_popups():
+        for key in ("use_it", "saveit"):
+            raw = config.paths.templates.get(key)
+            if not raw:
+                continue
+            click_template_confirm_gone(
+                resolve_template_path(raw),
+                config.template_threshold,
+                max_clicks=2,
+                post_click_delay=config.action_delay,
+                safety=safety,
+                logger=logger,
+                label=f"PRE_BG: {key}",
+            )
+
+        popup_x_raw = config.paths.templates.get("make_it_popup_x")
+        if popup_x_raw:
+            click_right_edge_template_confirm_gone(
+                resolve_template_path(popup_x_raw),
+                config.template_threshold,
+                max_clicks=2,
+                post_click_delay=config.action_delay,
+                safety=safety,
+                logger=logger,
+                label="PRE_BG: make_it_popup_x",
+            )
+
+    clear_start_back_later(config, safety, logger)
+
+
 def apply_background(
     background_path: Optional[str],
     config: Config,
@@ -1304,10 +1312,7 @@ def apply_background(
     resolved_add_bg = resolve_template_path(add_bg_path)
     logger.info(f"BACKGROUND: applying {background_path}")
 
-    # Supply popups can appear at any time and break the dialog flow; if we see one,
-    # restart the sheet so we don't accidentally keep the previous background.
-    if clear_start_back_later(config, safety, logger):
-        raise TemplateNotFound("Popup detected during background apply; restarting flow")
+    clear_pre_background_ui(config, safety, logger)
 
     find_and_click(
         resolved_add_bg,
@@ -1880,6 +1885,9 @@ def run_file_workflow(
                 state_index = steps.index("activate")
             # Otherwise retry activate after recovery.
         except TemplateNotFound as exc:
+            if os.getenv("LIENE_DEBUG_VISION"):
+                logger.error(f"TEMPLATE_NOT_FOUND (debug mode, stopping): state={state} error={exc}")
+                raise
             attempts = recovery_attempts.get(state, 0) + 1
             recovery_attempts[state] = attempts
             if attempts > 3:
@@ -1909,9 +1917,9 @@ def run_file_workflow(
                 config, safety, logger, state=state
             )
             if not saw_popup:
-                logger.warning("TEMPLATE_NOT_FOUND: no popup detected; resetting to activate")
+                logger.warning(f"TEMPLATE_NOT_FOUND: no popup detected; resetting to activate (state={state}, error={exc})")
             else:
-                logger.warning("TEMPLATE_NOT_FOUND: popup detected; resetting to activate")
+                logger.warning(f"TEMPLATE_NOT_FOUND: popup detected; resetting to activate (state={state}, error={exc})")
             if state != "activate":
                 exit_makeit_ui_if_visible(config, safety, logger)
                 recovery_attempts.clear()

@@ -3,6 +3,7 @@ import glob
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -180,6 +181,38 @@ def parse_args() -> argparse.Namespace:
         help="Legacy mode (skip background add, set border percent to 0.73)",
     )
 
+    shopify_watch = shopify_sub.add_parser(
+        "watch", help="Poll for new orders in a loop; stop on manual mouse move or keypress"
+    )
+    shopify_watch.add_argument(
+        "--interval", type=int, default=120, help="Seconds between polls (default: 120)"
+    )
+    shopify_watch.add_argument(
+        "--limit", type=int, default=100, help="Number of orders to scan per poll (default: 100)"
+    )
+    shopify_watch.add_argument(
+        "--use-metafields",
+        action="store_true",
+        help="Enable progress/printed metafield updates",
+    )
+    shopify_watch.add_argument(
+        "--require-tag",
+        action="append",
+        default=[],
+        help="Only process orders containing this tag (repeatable)",
+    )
+    shopify_watch.add_argument(
+        "--exclude-tag",
+        action="append",
+        default=[],
+        help="Skip orders containing this tag (repeatable)",
+    )
+    shopify_watch.add_argument(
+        "--legacy",
+        action="store_true",
+        help="Legacy mode (skip background add, set border percent to 0.73)",
+    )
+
     shopify_test = shopify_sub.add_parser(
         "test-print-state",
         help="Write fake progress + note attributes for a single order",
@@ -319,6 +352,14 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Legacy mode (skip background add, set border percent to 0.73)",
     )
+    shopify_print.add_argument(
+        "--filter",
+        action="append",
+        default=[],
+        dest="asset_filter",
+        metavar="SUBSTRING",
+        help="Only print assets whose URL contains SUBSTRING (repeatable; OR logic)",
+    )
 
     shopify_print_range = shopify_sub.add_parser(
         "print-range", help="Print a range of Shopify orders by number"
@@ -428,7 +469,6 @@ def validate_templates(config, logger) -> None:
         "height",
         "x_pos",
         "y_pos",
-        "loading",
     ]
     if not config.skip_print:
         required.extend(["cut", "back"])
@@ -443,6 +483,8 @@ def validate_templates(config, logger) -> None:
 
 def main() -> None:
     args = parse_args()
+    if os.getenv("LIENE_DEBUG_VISION"):
+        print("[DEBUG] LIENE_DEBUG_VISION is ON — debug mode active", flush=True)
     if args.max_prints < 1:
         raise SystemExit("--max-prints must be at least 1")
 
@@ -839,7 +881,7 @@ def main() -> None:
             sys.exit(1)
 
     # Printing commands (local or Shopify print).
-    from .safety import SafetyConfig, SafetyError, save_screenshot, SafetyMonitor
+    from .safety import SafetyConfig, SafetyError, StopRequested, save_screenshot, SafetyMonitor
     from .ui import configure_pyautogui, press_key
     from . import ui
     from .vision import find_template_on_screen, bbox_center
@@ -959,7 +1001,7 @@ def main() -> None:
             logger.set_context(order=order["name"])
             now_iso = datetime.utcnow().replace(tzinfo=None).isoformat() + "Z"
 
-            if use_metafields:
+            if use_metafields and not force_progress:
                 plan_node = client.get_order_metafield(
                     order["id"], plan_namespace, plan_key
                 )
@@ -1293,6 +1335,116 @@ def main() -> None:
                 )
             return
 
+        if args.command == "shopify" and args.shopify_command == "watch":
+            shopify_config = load_shopify_config(config_data)
+            require_shopify_config(shopify_config)
+            client = ShopifyClient(shopify_config)
+            from .runner import clear_start_back_later, maybe_clear_stuck_print_page
+            from . import ui
+
+            # Enable q kill switch for watch mode.
+            safety.config.panic_on_q = True
+
+            legacy_mode = bool(getattr(args, "legacy", False))
+            if legacy_mode:
+                config.slider_percent = 0.73
+
+            shopify_raw = config_data.get("shopify") or {}
+            note_key = shopify_config.assets_note_key
+            progress_namespace = shopify_config.progress_namespace
+            progress_key = shopify_config.progress_key
+            plan_namespace = shopify_config.plan_namespace
+            plan_key = shopify_config.plan_key
+            printed_urls_namespace = shopify_config.printed_urls_namespace
+            printed_urls_key = shopify_config.printed_urls_key
+            use_metafields = args.use_metafields or shopify_config.use_metafields
+            printed_tag = (shopify_config.printed_tag or "").strip()
+
+            config_required_tags = normalize_tag_list(shopify_raw.get("required_tags"))
+            required_tags = [t.strip() for t in (args.require_tag or []) if t.strip()]
+            if config_required_tags:
+                required_tags = config_required_tags + required_tags
+            excluded_tags = [t.strip() for t in (args.exclude_tag or []) if t.strip()]
+            if printed_tag:
+                excluded_tags.append(printed_tag)
+            required_tag_set = {normalize_tag_value(t) for t in required_tags}
+            excluded_tag_set = {normalize_tag_value(t) for t in excluded_tags}
+
+            interval = max(10, int(args.interval))
+            logger.info(
+                f"WATCH: starting poll loop every {interval}s — move mouse or press any key to stop"
+            )
+            print(f"Watching for orders every {interval}s. Move the mouse or press any key to stop.")
+
+            poll_count = 0
+            while not safety.stop_event.is_set():
+                poll_count += 1
+                logger.info(f"WATCH: poll #{poll_count}")
+                try:
+                    safety.check_stop()
+                    ui.activate_app(config.app_name, config.app_activate_delay, config.app_path)
+                    clear_start_back_later(config, safety, logger)
+                    maybe_clear_stuck_print_page(config, safety, logger)
+
+                    orders = client.list_orders_with_note_attributes(args.limit)
+                    orders.sort(key=lambda o: str(o.get("createdAt") or ""))
+
+                    printable = []
+                    for order in orders:
+                        tags = normalize_tag_list(order.get("tags"))
+                        tag_set = {normalize_tag_value(t) for t in tags}
+                        if required_tag_set and not required_tag_set.issubset(tag_set):
+                            continue
+                        if excluded_tag_set and tag_set.intersection(excluded_tag_set):
+                            continue
+                        assets, _ = parse_assets_note_attributes(
+                            order.get("customAttributes"),
+                            note_key or None,
+                        )
+                        if not assets:
+                            continue
+                        printable.append((order, assets))
+
+                    if printable:
+                        logger.info(f"WATCH: {len(printable)} order(s) to print")
+                        for order, assets in printable:
+                            safety.check_stop()
+                            handle_shopify_print(
+                                order,
+                                assets,
+                                asset_limit=0,
+                                mark_printed=True,
+                                use_metafields=use_metafields,
+                                shopify_config=shopify_config,
+                                progress_namespace=progress_namespace,
+                                progress_key=progress_key,
+                                plan_namespace=plan_namespace,
+                                plan_key=plan_key,
+                                printed_urls_namespace=printed_urls_namespace,
+                                printed_urls_key=printed_urls_key,
+                                max_prints=args.max_prints,
+                                background_enabled=not legacy_mode,
+                            )
+                    else:
+                        logger.info("WATCH: no printable orders found")
+
+                except (StopRequested, KeyboardInterrupt):
+                    break
+                except Exception as exc:
+                    logger.error(f"WATCH: poll error: {exc}")
+
+                # Interruptible sleep between polls.
+                logger.info(f"WATCH: sleeping {interval}s until next poll")
+                deadline = time.time() + interval
+                while time.time() < deadline:
+                    if safety.stop_event.is_set():
+                        break
+                    time.sleep(0.5)
+
+            logger.info("WATCH: stopped")
+            print("Watch stopped.")
+            return
+
         if args.command == "shopify" and args.shopify_command == "repair":
             shopify_config = load_shopify_config(config_data)
             require_shopify_config(shopify_config)
@@ -1593,6 +1745,15 @@ def main() -> None:
                     raise SystemExit(
                         f"No assets found in note attributes for {order['name']} (available: {available})"
                     )
+            if args.asset_filter:
+                filters = [f.strip() for f in args.asset_filter if f.strip()]
+                assets = [a for a in assets if any(f in (a.url or "") for f in filters)]
+                if not assets:
+                    raise SystemExit(
+                        f"No assets matched filters: {', '.join(filters)}"
+                    )
+                logger.info(f"Filtered to {len(assets)} asset(s) matching: {', '.join(filters)}")
+
             if args.asset_limit:
                 if args.asset_limit < 1:
                     raise SystemExit("--asset-limit must be at least 1")
@@ -1674,9 +1835,9 @@ def main() -> None:
 
         if args.command == "once":
             if args.file:
-                run_single_file(args.file, config, safety, logger, args.max_prints)
+                run_single_file(args.file.resolve(), config, safety, logger, args.max_prints)
             else:
-                run_single_order(args.order, config, safety, logger, args.max_prints)
+                run_single_order(args.order.resolve(), config, safety, logger, args.max_prints)
         elif args.command == "run":
             root_path = args.root
             if root_path is None:
@@ -1713,8 +1874,8 @@ def main() -> None:
         
         # Try to report to API
         try:
-            from .shopify import send_ntfy_message
-            send_ntfy_message(f"AutoPrinter unknown error: {exc}")
+            from .runner import notify_later
+            notify_later(config, logger, f"AutoPrinter unknown error: {exc}")
         except Exception as report_exc:
             logger.warning(f"Failed to report error to API: {report_exc}")
         
@@ -1722,12 +1883,20 @@ def main() -> None:
         logger.info("Stopping watcher task...")
         try:
             import subprocess
-            subprocess.run(
-                ["schtasks.exe", "/Delete", "/F", "/TN", "AutoPrinter.ShopifyWatch"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            if sys.platform.startswith("win"):
+                subprocess.run(
+                    ["schtasks.exe", "/Delete", "/F", "/TN", "AutoPrinter.ShopifyWatch"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                subprocess.run(
+                    ["launchctl", "bootout", f"gui/{os.getuid()}", "com.liene_bot.shopify_watch"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
         except Exception as kill_exc:
             logger.warning(f"Failed to stop watcher task: {kill_exc}")
         

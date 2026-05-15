@@ -132,11 +132,29 @@ def double_click_point(point: Tuple[int, int]) -> None:
     pyautogui.click(x=x, y=y, clicks=2, interval=0.05)
 
 
+def _paste_text_mac(text: str) -> None:
+    import subprocess
+    subprocess.run("pbcopy", input=text.encode(), check=True)
+    kb = Controller()
+    kb.press(Key.cmd)
+    kb.press('v')
+    kb.release('v')
+    kb.release(Key.cmd)
+    time.sleep(0.1)
+
+
 def type_path(path_str: str, typing_interval: float) -> None:
-    # Rough duration estimate so "panic on Q" doesn't trigger on our own typing.
     est_duration = max(0.0, float(typing_interval or 0)) * max(len(path_str), 1) + 0.2
     _note_automation_keyboard_input(est_duration)
-    pyautogui.write(path_str, interval=typing_interval)
+    if IS_MAC:
+        kb = Controller()
+        for char in path_str:
+            kb.press(char)
+            kb.release(char)
+            if typing_interval > 0:
+                time.sleep(typing_interval)
+    else:
+        pyautogui.write(path_str, interval=typing_interval)
 
 
 def open_file_dialog(path_str: str, typing_interval: float, go_to_folder_delay: float) -> None:
@@ -146,13 +164,15 @@ def open_file_dialog(path_str: str, typing_interval: float, go_to_folder_delay: 
         _note_automation_keyboard_input(1.0)
         pyautogui.hotkey("command", "shift", "g")
         time.sleep(max(go_to_folder_delay, 0) + 0.5)
-        type_path(path_str, dialog_typing_interval)
-        time.sleep(0.3)
-        _note_automation_keyboard_input(0.5)
-        pyautogui.press("enter")
+        _paste_text_mac(path_str)
         time.sleep(0.5)
         _note_automation_keyboard_input(0.5)
-        pyautogui.press("enter")
+        kb = Controller()
+        kb.press(Key.enter)
+        kb.release(Key.enter)
+        time.sleep(0.8)
+        kb.press(Key.enter)
+        kb.release(Key.enter)
         return
     if IS_WINDOWS:
         directory = os.path.dirname(path_str)
@@ -192,7 +212,18 @@ def press_backspace() -> None:
 
 def press_key(key: str) -> None:
     _note_automation_keyboard_input(0.5)
-    pyautogui.press(key)
+    if IS_MAC:
+        kb = Controller()
+        from pynput.keyboard import Key as PKey
+        key_map = {
+            "tab": PKey.tab, "enter": PKey.enter, "esc": PKey.esc,
+            "escape": PKey.esc, "backspace": PKey.backspace, "delete": PKey.delete,
+        }
+        pkey = key_map.get(key.lower(), key)
+        kb.press(pkey)
+        kb.release(pkey)
+    else:
+        pyautogui.press(key)
 
 
 def release_modifiers() -> None:
@@ -252,19 +283,18 @@ def select_all_and_delete() -> None:
     """Select all content and delete using pynput for better app compatibility."""
     _note_automation_keyboard_input(1.5)
     keyboard = Controller()
-    
-    # Ctrl+A to select all - hold Ctrl while pressing A with explicit timing
-    keyboard.press(Key.ctrl)
+
+    mod_key = Key.cmd if IS_MAC else Key.ctrl
+    keyboard.press(mod_key)
     time.sleep(0.05)
     keyboard.press('a')
     time.sleep(0.1)
     keyboard.release('a')
     time.sleep(0.05)
-    keyboard.release(Key.ctrl)
+    keyboard.release(mod_key)
     time.sleep(0.3)
-    
-    # Press Delete multiple times to ensure registration
-    for i in range(3):
+
+    for _ in range(3):
         keyboard.press(Key.delete)
         time.sleep(0.2)
         keyboard.release(Key.delete)

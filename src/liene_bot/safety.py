@@ -209,66 +209,105 @@ class SafetyMonitor:
         if self.stop_event.is_set():
             raise StopRequested("Stop requested by kill switch")
 
+    _LAUNCHD_LABEL = "com.liene_bot.shopify_watch"
+
+    def _launchd_uid(self) -> str:
+        import os
+        return str(os.getuid())
+
     def _remove_watch_task(self) -> None:
         if self._watch_task_removed:
             return
-        if not sys.platform.startswith("win"):
-            self.logger.warning("Watch task removal is only supported on Windows")
-            return
-        try:
-            subprocess.run(
-                ["schtasks.exe", "/Delete", "/F", "/TN", "AutoPrinter.ShopifyWatch"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            self._watch_task_removed = True
-            self.logger.error("Watch task AutoPrinter.ShopifyWatch removed")
-        except Exception as exc:
-            self.logger.warning(f"Failed to remove watch task: {exc}")
+        if sys.platform.startswith("win"):
+            try:
+                subprocess.run(
+                    ["schtasks.exe", "/Delete", "/F", "/TN", "AutoPrinter.ShopifyWatch"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self._watch_task_removed = True
+                self.logger.error("Watch task AutoPrinter.ShopifyWatch removed")
+            except Exception as exc:
+                self.logger.warning(f"Failed to remove watch task: {exc}")
+        elif sys.platform == "darwin":
+            try:
+                subprocess.run(
+                    ["launchctl", "bootout", f"gui/{self._launchd_uid()}", self._LAUNCHD_LABEL],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self._watch_task_removed = True
+                self.logger.error(f"Watch task {self._LAUNCHD_LABEL} unloaded")
+            except Exception as exc:
+                self.logger.warning(f"Failed to remove watch task: {exc}")
 
     def _end_watch_task(self) -> None:
-        if not sys.platform.startswith("win"):
-            return
-        try:
-            subprocess.run(
-                ["schtasks.exe", "/End", "/TN", "AutoPrinter.ShopifyWatch"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except Exception:
-            return
+        if sys.platform.startswith("win"):
+            try:
+                subprocess.run(
+                    ["schtasks.exe", "/End", "/TN", "AutoPrinter.ShopifyWatch"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                return
+        elif sys.platform == "darwin":
+            try:
+                subprocess.run(
+                    ["launchctl", "stop", self._LAUNCHD_LABEL],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                return
 
     def disable_watch_task(self) -> None:
-        """Disable the Windows scheduled watch task, if present."""
-        if not sys.platform.startswith("win"):
-            return
-        try:
-            subprocess.run(
-                ["schtasks.exe", "/Change", "/Disable", "/TN", "AutoPrinter.ShopifyWatch"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            self.logger.warning("Watch task AutoPrinter.ShopifyWatch disabled")
-        except Exception as exc:
-            self.logger.warning(f"Failed to disable watch task: {exc}")
+        """Disable the scheduled watch task while a print run is in progress."""
+        if sys.platform.startswith("win"):
+            try:
+                subprocess.run(
+                    ["schtasks.exe", "/Change", "/Disable", "/TN", "AutoPrinter.ShopifyWatch"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self.logger.warning("Watch task AutoPrinter.ShopifyWatch disabled")
+            except Exception as exc:
+                self.logger.warning(f"Failed to disable watch task: {exc}")
+        elif sys.platform == "darwin":
+            # On Mac the shell script uses a lock dir so concurrent runs are already
+            # prevented. Stopping the launchd job is a belt-and-suspenders measure.
+            try:
+                subprocess.run(
+                    ["launchctl", "stop", self._LAUNCHD_LABEL],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self.logger.warning(f"Watch task {self._LAUNCHD_LABEL} stopped")
+            except Exception as exc:
+                self.logger.warning(f"Failed to stop watch task: {exc}")
 
     def enable_watch_task(self) -> None:
-        """Enable the Windows scheduled watch task, if present."""
-        if not sys.platform.startswith("win"):
-            return
-        try:
-            subprocess.run(
-                ["schtasks.exe", "/Change", "/Enable", "/TN", "AutoPrinter.ShopifyWatch"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            self.logger.warning("Watch task AutoPrinter.ShopifyWatch enabled")
-        except Exception as exc:
-            self.logger.warning(f"Failed to enable watch task: {exc}")
+        """Re-enable the scheduled watch task after a print run completes."""
+        if sys.platform.startswith("win"):
+            try:
+                subprocess.run(
+                    ["schtasks.exe", "/Change", "/Enable", "/TN", "AutoPrinter.ShopifyWatch"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self.logger.warning("Watch task AutoPrinter.ShopifyWatch enabled")
+            except Exception as exc:
+                self.logger.warning(f"Failed to enable watch task: {exc}")
+        elif sys.platform == "darwin":
+            # launchd will fire on its own interval — no action needed.
+            pass
 
     def remove_watch_task(self) -> None:
         """Remove the Windows scheduled watch task, if present.

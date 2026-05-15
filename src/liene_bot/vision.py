@@ -32,7 +32,7 @@ def _load_template(path: str, grayscale: bool = True) -> np.ndarray:
 
 def _screenshot(
     region: Optional[Tuple[int, int, int, int]] = None,
-) -> Tuple[np.ndarray, float, float]:
+):
     pil_img = pyautogui.screenshot(region=region)
     img = np.array(pil_img)
     img_h, img_w = img.shape[:2]
@@ -42,7 +42,7 @@ def _screenshot(
         ref_w, ref_h = pyautogui.size()
     scale_x = img_w / ref_w if ref_w else 1.0
     scale_y = img_h / ref_h if ref_h else 1.0
-    return cv2.cvtColor(img, cv2.COLOR_RGB2GRAY), scale_x, scale_y
+    return cv2.cvtColor(img, cv2.COLOR_RGB2GRAY), scale_x, scale_y, pil_img
 
 
 def find_template_on_screen(
@@ -51,12 +51,30 @@ def find_template_on_screen(
     region: Optional[Tuple[int, int, int, int]] = None,
 ) -> Optional[MatchResult]:
     template = _load_template(template_path, grayscale=True)
-    screen, scale_x, scale_y = _screenshot(region)
+    screen, scale_x, scale_y, pil_img = _screenshot(region)
 
     result = cv2.matchTemplate(screen, template, cv2.TM_CCOEFF_NORMED)
     min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
 
     if max_val < threshold:
+        import os
+        if os.getenv("LIENE_DEBUG_VISION"):
+            print(f"[VISION] MISS {template_path} confidence={max_val:.4f} threshold={threshold}", flush=True)
+            try:
+                import shutil
+                from pathlib import Path
+                from datetime import datetime
+                out_dir = Path.home() / "Desktop" / "liene_debug" / datetime.now().strftime("%H%M%S_%f")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                pil_img.save(str(out_dir / "screenshot.png"))
+                shutil.copy2(template_path, out_dir / Path(template_path).name)
+                annotated = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+                h2, w2 = template.shape[:2]
+                cv2.rectangle(annotated, max_loc, (max_loc[0] + w2, max_loc[1] + h2), (0, 0, 255), 3)
+                cv2.imwrite(str(out_dir / "screenshot_annotated.png"), annotated)
+                print(f"[VISION] saved debug to {out_dir}", flush=True)
+            except Exception as _e:
+                print(f"[VISION] debug save failed: {_e}", flush=True)
         return None
 
     top_left = max_loc
