@@ -220,6 +220,9 @@ def compute_overall_status(assets: List[AssetProgress], running: bool) -> str:
 
 ENV_PATTERN = re.compile(r"^\$\{([^}]+)\}$")
 URL_PATTERN = re.compile(r"https?://[^\s,]+", re.IGNORECASE)
+URL_QUANTITY_PATTERN = re.compile(
+    r"(?<!\d)(\d+)[-_ ]*(?:sheets?|cop(?:y|ies))(?=$|[^a-z0-9])", re.IGNORECASE
+)
 
 
 def normalize_domain(domain: str) -> str:
@@ -818,7 +821,21 @@ def _parse_assets_note_value(value: Any) -> List[PrintAsset]:
             except json.JSONDecodeError:
                 pass
         urls = _extract_urls(text)
-        return [PrintAsset(url=url) for url in urls]
+        if not urls:
+            return []
+        counts: dict[str, int] = {}
+        order: List[str] = []
+        for url in urls:
+            if url not in counts:
+                counts[url] = 0
+                order.append(url)
+            counts[url] += 1
+        has_duplicates = any(count > 1 for count in counts.values())
+        parsed: List[PrintAsset] = []
+        for url in order:
+            qty = counts[url] if has_duplicates else _quantity_from_url(url)
+            parsed.append(PrintAsset(url=url, quantity=_coerce_quantity(qty)))
+        return parsed
     return []
 
 
@@ -858,7 +875,7 @@ def parse_assets_value(raw_value: Any) -> List[PrintAsset]:
                 return _parse_assets_data(data)
             except json.JSONDecodeError:
                 pass
-        return [PrintAsset(url=value)]
+        return [PrintAsset(url=value, quantity=_quantity_from_url(value))]
     return []
 
 
@@ -967,15 +984,28 @@ def _parse_assets_data(data: Any) -> List[PrintAsset]:
                 return _parse_assets_data(data[key])
         url = data.get("url") or data.get("href") or data.get("src")
         if url:
-            qty = _coerce_quantity(data.get("qty") or data.get("quantity") or 1)
+            explicit_qty = data.get("qty")
+            if explicit_qty is None:
+                explicit_qty = data.get("quantity")
+            qty = _coerce_quantity(explicit_qty) if explicit_qty is not None else _quantity_from_url(url)
             assets.append(PrintAsset(url=url, quantity=qty))
         return assets
     if isinstance(data, list):
         for item in data:
             assets.extend(_parse_assets_data(item))
     elif isinstance(data, str):
-        assets.append(PrintAsset(url=data))
+        assets.append(PrintAsset(url=data, quantity=_quantity_from_url(data)))
     return assets
+
+
+def _quantity_from_url(url: Any) -> int:
+    text = str(url or "").strip()
+    if not text:
+        return 1
+    match = URL_QUANTITY_PATTERN.search(text)
+    if not match:
+        return 1
+    return _coerce_quantity(match.group(1))
 
 
 def _merge_duplicate_assets(assets: Iterable[PrintAsset]) -> List[PrintAsset]:
