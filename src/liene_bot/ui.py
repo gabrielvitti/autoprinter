@@ -158,12 +158,13 @@ def type_path(path_str: str, typing_interval: float) -> None:
 
 
 def open_file_dialog(path_str: str, typing_interval: float, go_to_folder_delay: float) -> None:
-    time.sleep(0.3)
+    initial_delay = max(0.3, go_to_folder_delay)
+    time.sleep(initial_delay)
     dialog_typing_interval = max(typing_interval, 0.02)
     if IS_MAC:
         _note_automation_keyboard_input(1.0)
         pyautogui.hotkey("command", "shift", "g")
-        time.sleep(max(go_to_folder_delay, 0) + 0.5)
+        time.sleep(0.5)
         _paste_text_mac(path_str)
         time.sleep(0.5)
         _note_automation_keyboard_input(0.5)
@@ -208,6 +209,39 @@ def open_file_dialog(path_str: str, typing_interval: float, go_to_folder_delay: 
 def press_backspace() -> None:
     _note_automation_keyboard_input(0.5)
     pyautogui.press("backspace")
+
+
+def paste_text(text: str) -> None:
+    _note_automation_keyboard_input(0.5)
+    if IS_MAC:
+        try:
+            subprocess.run(["pbcopy"], input=text.encode(), check=True)
+        except Exception:
+            type_path(text, 0)
+            return
+        kb = Controller()
+        kb.press(Key.cmd)
+        kb.press('v')
+        kb.release('v')
+        kb.release(Key.cmd)
+        time.sleep(0.1)
+        return
+
+    if IS_WINDOWS:
+        try:
+            subprocess.run("clip", input=text.encode(), check=True, shell=True)
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(0.1)
+            return
+        except Exception:
+            type_path(text, 0)
+            return
+
+    try:
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.1)
+    except Exception:
+        type_path(text, 0)
 
 
 def press_key(key: str) -> None:

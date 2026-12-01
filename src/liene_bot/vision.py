@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -9,10 +10,27 @@ import numpy as np
 import pyautogui
 
 
+# Debug captures (one folder per template miss) accumulate forever otherwise —
+# keep only the most recent handful so the debug dir stays bounded.
+_DEBUG_MAX_CAPTURES = 50
+
+
 @dataclass
 class MatchResult:
     bbox: Tuple[int, int, int, int]
     confidence: float
+
+
+def _prune_debug_captures(base: Path, keep: int) -> None:
+    try:
+        subdirs = [p for p in base.iterdir() if p.is_dir()]
+    except OSError:
+        return
+    if len(subdirs) <= keep:
+        return
+    subdirs.sort(key=lambda p: p.stat().st_mtime)
+    for old in subdirs[:-keep]:
+        shutil.rmtree(old, ignore_errors=True)
 
 
 _TEMPLATE_CACHE: Dict[str, np.ndarray] = {}
@@ -61,11 +79,11 @@ def find_template_on_screen(
         if os.getenv("LIENE_DEBUG_VISION"):
             print(f"[VISION] MISS {template_path} confidence={max_val:.4f} threshold={threshold}", flush=True)
             try:
-                import shutil
-                from pathlib import Path
                 from datetime import datetime
-                out_dir = Path.home() / "Desktop" / "liene_debug" / datetime.now().strftime("%H%M%S_%f")
+                debug_base = Path.home() / "Desktop" / "liene_debug"
+                out_dir = debug_base / datetime.now().strftime("%H%M%S_%f")
                 out_dir.mkdir(parents=True, exist_ok=True)
+                _prune_debug_captures(debug_base, _DEBUG_MAX_CAPTURES)
                 pil_img.save(str(out_dir / "screenshot.png"))
                 shutil.copy2(template_path, out_dir / Path(template_path).name)
                 annotated = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)

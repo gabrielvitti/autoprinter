@@ -31,7 +31,7 @@ start:
   retry_delay: 0
   timeout: 0
 
-slider_percent: 0.13
+slider_percent: 0.08
 skip_print: false
 
 timeouts:
@@ -82,9 +82,39 @@ paths:
 
 logging:
   log_dir: "~/.liene_bot/logs"
+  retention_days: 2 # delete log files and failure screenshots older than this
 
 file_handling:
   after_print: "delete"
+
+app_storage:
+  dir: "~/Library/Application Support/LienePhoto/HtPrintDocuments"
+  retention_days: 0 # 0 = clear on every idle poll (no printable orders found); the app only self-purges this cache when fully quit
+  # The Liene app logs every keystroke and rolls a new 10MB file every few
+  # seconds (~27GB/day when driven 24/7). Keep only the newest N files.
+  app_log_dir: "~/Library/Containers/com.hannto.photomacos/Data/Library/Logs/com.hannto.photomacos"
+  app_log_keep_files: 30
+
+auto_api:
+  order_prep_retention_days: 14
+  db_backup_retention_days: 7
+  liene_app_size_alert_gb: 20
+  # Set to this printer's validated profile, relative to config.yaml.
+  # cut_calibration_profile: auto_api/liene_cut_calibration.json
+
+# Diagnostic: snapshot the Liene print queue + job files to the Desktop so we
+# can study the format and test injecting print jobs. Set enabled: false to stop.
+capture_printqueue:
+  enabled: false
+  dest: "~/Desktop/liene_printqueue_capture"
+  # Modern Liene builds route prints through the sandbox container:
+  # <deviceID>/printJob/<jobId>/{<jobId>.jpg, cut.plt} plus a row in the
+  # ht_device_kit.db `jobs` table (the actual print trigger). Watch the
+  # container app-support dir recursively and snapshot the jobs table.
+  watch_dirs:
+    - "~/Library/Containers/com.hannto.photomacos/Data/Library/Application Support/com.hannto.photomacos"
+  jobs_db: "~/Library/Containers/com.hannto.photomacos/Data/Library/Application Support/com.hannto.photomacos/ht_device_kit.db"
+  poll_seconds: 0.3
 
 notifications:
   later_url: ""

@@ -1,0 +1,48 @@
+{
+  "canvasInfo": {
+    "backgroundColor": "#FFFFFFFF",
+    "height": "170.0",
+    "scale": "1.0",
+    "unit": "mm",
+    "width": "90.0",
+    "cropLeft": "0.0",
+    "cropTop": "0.0",
+    "cropWidth": "1200.0",
+    "cropHeight": "2100.0",
+    "bgImageName": "1783481705007.jpg"
+  },
+  "fileHeader": {
+    "fileType": "PerillaDoc",
+    "version": "1.6"
+  },
+  "elements": [
+    {
+      "centerX": "45.0",
+      "centerY": "85.0",
+      "cutOutType": "0",
+      "elementID": "fullsheet_native_probe_temp2035",
+      "height": "170.0",
+      "opacity": "1.0",
+      "rotation": "0.0",
+      "scale": "1.0",
+      "type": "5",
+      "width": "90.0",
+      "cropImageH": "2100.0",
+      "cropImageRotation": "0.0",
+      "cropImageW": "1200.0",
+      "cropImageX": "0.0",
+      "cropImageY": "0.0",
+      "elements": [],
+      "isHorizontalFlip": "0",
+      "isVerticalFlip": "0",
+      "image": "1783481705007.png",
+      "warmth": "0.0",
+      "hue": "0.0",
+      "brightness": "0.0",
+      "contrast": "0.0",
+      "saturation": "0.0",
+      "isAIImage": "0",
+      "aiImage": null
+    }
+  ]
+}

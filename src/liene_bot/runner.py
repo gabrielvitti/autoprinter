@@ -78,11 +78,32 @@ class PathsConfig:
 @dataclass
 class LoggingConfig:
     log_dir: str
+    retention_days: int = 2
 
 
 @dataclass
 class FileHandlingConfig:
     after_print: str  # "move" or "delete"
+
+
+@dataclass
+class AppStorageConfig:
+    dir: str
+    retention_days: int = 0
+    app_log_dir: str = "~/Library/Containers/com.hannto.photomacos/Data/Library/Logs/com.hannto.photomacos"
+    app_log_keep_files: int = 30
+
+
+@dataclass
+class CapturePrintqueueConfig:
+    enabled: bool
+    dest: str
+    watch_dirs: List[str]
+    poll_seconds: float = 0.3
+    jobs_db: str = (
+        "~/Library/Containers/com.hannto.photomacos/Data/Library/"
+        "Application Support/com.hannto.photomacos/ht_device_kit.db"
+    )
 
 
 @dataclass
@@ -125,6 +146,8 @@ class Config:
     logging: LoggingConfig
     notifications: NotificationsConfig
     file_handling: FileHandlingConfig
+    app_storage: AppStorageConfig
+    capture_printqueue: CapturePrintqueueConfig
     safety: SafetySettings
 
 
@@ -153,7 +176,7 @@ def build_config(raw: Dict) -> Config:
         "upload2_delay": 1.0,
         "go_to_folder_delay": 0.2,
         "app_activate_delay": 0.5,
-        "slider_percent": 0.76666,
+        "slider_percent": 0.11,
         "skip_print": False,
         "start": {"delay": 0, "retry_delay": 0, "timeout": 0},
         "find": {"retries": 6, "retry_delay": 0.5},
@@ -176,9 +199,28 @@ def build_config(raw: Dict) -> Config:
             "templates": {},
             "popups_glob": "templates/popups/*.png",
         },
-        "logging": {"log_dir": "~/.liene_bot/logs"},
+        "logging": {"log_dir": "~/.liene_bot/logs", "retention_days": 2},
         "notifications": {"later_url": "", "tesseract_path": ""},
         "file_handling": {"after_print": "delete"},
+        "app_storage": {
+            "dir": "~/Library/Application Support/LienePhoto/HtPrintDocuments",
+            "retention_days": 0,
+            "app_log_dir": "~/Library/Containers/com.hannto.photomacos/Data/Library/Logs/com.hannto.photomacos",
+            "app_log_keep_files": 30,
+        },
+        "capture_printqueue": {
+            "enabled": False,
+            "dest": "~/Desktop/liene_printqueue_capture",
+            "watch_dirs": [
+                "~/Library/Containers/com.hannto.photomacos/Data/Library/"
+                "Application Support/com.hannto.photomacos"
+            ],
+            "poll_seconds": 0.3,
+            "jobs_db": (
+                "~/Library/Containers/com.hannto.photomacos/Data/Library/"
+                "Application Support/com.hannto.photomacos/ht_device_kit.db"
+            ),
+        },
         "safety": {
             "panic_on_mouse_move": False,
             "mouse_min_pixels": 8,
@@ -235,7 +277,10 @@ def build_config(raw: Dict) -> Config:
             templates=merged["paths"]["templates"],
             popups_glob=merged["paths"]["popups_glob"],
         ),
-        logging=LoggingConfig(log_dir=merged["logging"]["log_dir"]),
+        logging=LoggingConfig(
+            log_dir=merged["logging"]["log_dir"],
+            retention_days=int(merged["logging"].get("retention_days", 30)),
+        ),
         notifications=NotificationsConfig(
             later_url=str(merged.get("notifications", {}).get("later_url", "")).strip(),
             tesseract_path=str(
@@ -244,6 +289,36 @@ def build_config(raw: Dict) -> Config:
         ),
         file_handling=FileHandlingConfig(
             after_print=merged.get("file_handling", {}).get("after_print", "delete")
+        ),
+        app_storage=AppStorageConfig(
+            dir=merged["app_storage"]["dir"],
+            retention_days=int(merged["app_storage"].get("retention_days", 0)),
+            app_log_dir=merged["app_storage"].get(
+                "app_log_dir",
+                "~/Library/Containers/com.hannto.photomacos/Data/Library/Logs/com.hannto.photomacos",
+            ),
+            app_log_keep_files=int(merged["app_storage"].get("app_log_keep_files", 30)),
+        ),
+        capture_printqueue=CapturePrintqueueConfig(
+            enabled=bool(merged["capture_printqueue"].get("enabled", False)),
+            dest=merged["capture_printqueue"].get(
+                "dest", "~/Desktop/liene_printqueue_capture"
+            ),
+            watch_dirs=list(
+                merged["capture_printqueue"].get(
+                    "watch_dirs",
+                    [
+                        "~/Library/Containers/com.hannto.photomacos/Data/Library/"
+                        "Application Support/com.hannto.photomacos"
+                    ],
+                )
+            ),
+            poll_seconds=float(merged["capture_printqueue"].get("poll_seconds", 0.3)),
+            jobs_db=merged["capture_printqueue"].get(
+                "jobs_db",
+                "~/Library/Containers/com.hannto.photomacos/Data/Library/"
+                "Application Support/com.hannto.photomacos/ht_device_kit.db",
+            ),
         ),
         safety=SafetySettings(
             panic_on_mouse_move=bool(
@@ -431,11 +506,8 @@ def click_right_edge_template_confirm_gone(
             logger.warning(f"{label}: still visible; clicking again ({attempt}/{max_clicks})")
         left, top, width, height = match.bbox
         click_x = max(left + 1, left + width - 1)
-        top_click_y = int(top + 2)
-        center_click_y = int(top + height / 2)
-        ui.click_point((click_x, top_click_y))
-        safe_sleep(0.05, safety)
-        ui.click_point((click_x, center_click_y))
+        click_y = int(top + height / 2)
+        ui.click_point((click_x, click_y))
         safe_sleep(post_click_delay, safety)
     match = find_template_on_screen(template_path, threshold)
     if match:
@@ -829,16 +901,43 @@ def apply_start_delay(config: Config, safety, logger) -> None:
     safe_sleep(config.start.delay, safety)
 
 
+def try_press_escape_once(safety, logger, *, reason: str) -> bool:
+    """Best-effort single ESC press to dismiss a visible popup/dialog."""
+    try:
+        ui.press_key("esc")
+    except Exception as exc:
+        logger.warning(f"ESC: failed to press escape for {reason}: {exc}")
+        return False
+    safe_sleep(0.1, safety)
+    logger.info(f"ESC: pressed once for {reason}")
+    return True
+
+
+def handle_post_cut(config: Config, safety, logger) -> None:
+    """Best-effort cleanup after the cut step."""
+    logger.info("POST_CUT: running cleanup")
+    try:
+        clear_start_back_later(config, safety, logger)
+    except Exception as exc:
+        logger.warning(f"POST_CUT: cleanup failed: {exc}")
+    try:
+        maybe_clear_stuck_print_page(config, safety, logger)
+    except Exception as exc:
+        logger.warning(f"POST_CUT: stuck print cleanup failed: {exc}")
+
+
 def clear_start_back_later(config: Config, safety, logger) -> bool:
     check_for_jam(config, logger)
     back_path = config.paths.templates.get("back")
     later_path = config.paths.templates.get("later")
     if not back_path and not later_path:
+        try_press_escape_once(safety, logger, reason="clear popup check")
         return False
 
     logger.info("Checking for back/later buttons before starting")
     clicked_any = False
     with safety.ignore_popups():
+        try_press_escape_once(safety, logger, reason="clear popup check")
         for _ in range(3):
             clicked = False
             if back_path:
@@ -1233,6 +1332,8 @@ def set_dimension_fields(config: Config, safety, logger) -> None:
         click_y = center_y
         ui.click_point((click_x, click_y))
         time.sleep(0.3)
+        ui.select_all()
+        time.sleep(0.1)
         ui.type_path(value, config.typing_interval)
         if key == "y_pos":
             ui.press_key("enter")
@@ -1240,23 +1341,6 @@ def set_dimension_fields(config: Config, safety, logger) -> None:
             ui.click_center()
             time.sleep(0.3)
         safe_sleep(config.action_delay, safety)
-
-
-def handle_post_cut(config: Config, safety, logger) -> None:
-    safe_sleep(2.0, safety)
-    back_path = resolve_template_path(config.paths.templates["back"])
-    try:
-        find_and_click(
-            back_path,
-            config.template_threshold,
-            config.find.retries,
-            config.find.retry_delay,
-            safety,
-            logger,
-        )
-    except TemplateNotFound:
-        logger.warning(f"Back template not found; skipping click: {back_path}")
-    ui.press_backspace()
 
 
 def clear_pre_background_ui(config: Config, safety, logger) -> None:
@@ -1329,6 +1413,8 @@ def apply_background(
         config.typing_interval,
         config.go_to_folder_delay,
     )
+    # Give slow machines extra time to fully load the selected image into the app.
+    safe_sleep(20.0, safety)
     # If a popup appeared during the dialog interaction, restart rather than risking
     # keeping the previous background.
     if clear_start_back_later(config, safety, logger):
@@ -1584,6 +1670,8 @@ def run_file_workflow(
                     config.typing_interval,
                     config.go_to_folder_delay,
                 )
+                # Allow slow machines extra time after selecting the file to finish loading.
+                safe_sleep(20.0, safety)
                 wait_for_upload_complete(config, safety, logger)
                 logger.info("OPEN_DIALOG: completed")
                 state_index += 1
@@ -1645,15 +1733,47 @@ def run_file_workflow(
                     raise TemplateNotFound(
                         f"Missing image dimension check before Make It: {resolved_check_path}"
                     )
-                find_and_click(
-                    resolve_template_path(config.paths.templates["make_it"]),
-                    config.template_threshold,
-                    config.find.retries,
-                    config.find.retry_delay,
-                    safety,
-                    logger,
-                    timeout=config.timeouts.make_it,
-                )
+                make_it_path = resolve_template_path(config.paths.templates["make_it"])
+                border_path = resolve_template_path(config.paths.templates["border_track"])
+
+                # Progressive attempts: click Make It, then wait for border track with
+                # increasing timeouts. This helps on very slow machines.
+                progressive_waits = [10.0, 30.0, 60.0]
+                border_found = False
+                for idx, wait_seconds in enumerate(progressive_waits, start=1):
+                    try:
+                        logger.info(f"MAKE_IT: clicking make_it (attempt {idx})")
+                        find_and_click(
+                            make_it_path,
+                            config.template_threshold,
+                            config.find.retries,
+                            config.find.retry_delay,
+                            safety,
+                            logger,
+                            timeout=config.timeouts.make_it,
+                        )
+                    except Exception as exc:
+                        logger.warning(f"MAKE_IT: click attempt {idx} failed: {exc}")
+                        # Try next attempt
+                        continue
+
+                    # After clicking, wait for border track to appear for a progressively
+                    # longer period. If it appears, we can proceed to preview.
+                    try:
+                        wait_for_template(border_path, config.template_threshold, timeout=wait_seconds, safety=safety)
+                        border_found = True
+                        logger.info(f"MAKE_IT: border track detected after attempt {idx}")
+                        break
+                    except TemplateNotFound:
+                        logger.warning(f"MAKE_IT: border track not found after {wait_seconds}s (attempt {idx})")
+                        # Continue to next attempt (will click Make It again)
+                        continue
+
+                if not border_found:
+                    # After all retries, give up and raise so higher-level recovery happens.
+                    logger.error("MAKE_IT: border track not detected after progressive attempts; aborting")
+                    raise TemplateNotFound("Border track not detected after Make It attempts")
+
                 logger.info("MAKE_IT: completed")
                 state_index += 1
             elif state == "preview":
@@ -1942,6 +2062,67 @@ def move_printed_file(file_path: Path, completed_root: Path, logger, delete_inst
         dest_path = completed_order / f"{file_path.stem}_{timestamp}{file_path.suffix}"
     shutil.move(str(file_path), str(dest_path))
     logger.info(f"Moved file to: {dest_path}")
+
+
+def cleanup_app_storage(storage_dir: str, retention_days: int, logger) -> int:
+    """Delete old printed-job files (jpg/plt) from the Liene Photo app's own
+    local cache (~/Library/Application Support/LienePhoto/HtPrintDocuments).
+
+    The app only purges this cache itself when fully quit, but the watcher
+    keeps it running/activated indefinitely, so customer photos it copied in
+    for printing otherwise pile up there forever. Safe to call whenever a
+    poll finds nothing left to print, since printing is synchronous and any
+    job from this cycle has already finished.
+    """
+    path = Path(storage_dir).expanduser()
+    if not path.is_dir():
+        return 0
+
+    cutoff = time.time() - max(retention_days, 0) * 86400
+    removed = 0
+    for file_path in path.glob("*"):
+        if file_path.suffix.lower() not in (".jpg", ".jpeg", ".plt"):
+            continue
+        try:
+            if file_path.is_file() and file_path.stat().st_mtime < cutoff:
+                file_path.unlink()
+                removed += 1
+        except OSError as exc:
+            logger.warning(f"APP_STORAGE: failed to remove {file_path.name}: {exc}")
+    if removed:
+        logger.info(f"APP_STORAGE: removed {removed} old file(s) from {path}")
+    return removed
+
+
+def cleanup_liene_app_logs(app_log_dir: str, keep_files: int, logger) -> int:
+    """Prune the Liene Photo app's own log folder to the newest ``keep_files``.
+
+    The app logs every keystroke at INFO level and rolls a fresh 10MB file every
+    few seconds; driven 24/7 by the watcher it produced ~27GB/day (67GB total)
+    before this was added. These logs are pure app-internal spam with no value
+    to us, so we keep only a small recent window as a debugging safety net.
+    """
+    if keep_files <= 0:
+        return 0
+    path = Path(app_log_dir).expanduser()
+    if not path.is_dir():
+        return 0
+
+    files = [p for p in path.glob("*.log") if p.is_file()]
+    if len(files) <= keep_files:
+        return 0
+
+    files.sort(key=lambda p: p.stat().st_mtime)
+    removed = 0
+    for old in files[:-keep_files]:
+        try:
+            old.unlink()
+            removed += 1
+        except OSError:
+            continue
+    if removed:
+        logger.info(f"APP_LOGS: pruned {removed} old Liene app log file(s) from {path}")
+    return removed
 
 
 def run_order(

@@ -113,6 +113,17 @@ def parse_args() -> argparse.Namespace:
         default=Path("templates/main/make_it_popup_x.png"),
         help="Path to the Make It popup template (default: templates/main/make_it_popup_x.png)",
     )
+    ui_test_parser.add_argument(
+        "--border-track",
+        action="store_true",
+        help="Open preview, find border_track, and click slider_percent on the track",
+    )
+    ui_test_parser.add_argument(
+        "--slider-percent",
+        type=float,
+        default=None,
+        help="Override config slider_percent for the border-track click test",
+    )
 
     shopify_parser = subparsers.add_parser("shopify", help="Shopify API utilities")
     shopify_sub = shopify_parser.add_subparsers(dest="shopify_command", required=True)
@@ -493,6 +504,7 @@ def main() -> None:
     # Delay heavy imports until after argparse handles --help.
     from .runner import (
         build_config,
+        cleanup_liene_app_logs,
         run_root,
         run_single_file,
         run_single_order,
@@ -504,7 +516,30 @@ def main() -> None:
     if args.skip_print:
         config.skip_print = True
 
-    logger = setup_logging(config.logging.log_dir)
+    logger = setup_logging(config.logging.log_dir, config.logging.retention_days)
+
+    # Keep the Liene app's own (huge, keystroke-spam) log folder bounded.
+    cleanup_liene_app_logs(
+        config.app_storage.app_log_dir,
+        config.app_storage.app_log_keep_files,
+        logger,
+    )
+
+    # Optionally snapshot the Liene print queue + job files to the Desktop so we
+    # can study the format and work toward injecting print jobs directly.
+    if config.capture_printqueue.enabled:
+        import atexit
+        from .printqueue_probe import PrintQueueProbe
+
+        _probe = PrintQueueProbe(
+            config.capture_printqueue.watch_dirs,
+            config.capture_printqueue.dest,
+            logger,
+            config.capture_printqueue.poll_seconds,
+            config.capture_printqueue.jobs_db,
+        )
+        _probe.start()
+        atexit.register(_probe.stop)
     if args.command == "shopify" and args.shopify_command in {
         "list",
         "meta",
@@ -954,6 +989,39 @@ def main() -> None:
             safe_sleep(config.action_delay, safety)
             press_key("t")
             safe_sleep(config.action_delay, safety)
+            if args.border_track:
+                border_path = resolve_template_path(config.paths.templates["border_track"])
+                match = find_template_on_screen(border_path, config.template_threshold)
+                if not match:
+                    raise SystemExit(f"Border track template not found: {border_path}")
+                left, top, width, height = match.bbox
+                slider_percent = (
+                    args.slider_percent
+                    if args.slider_percent is not None
+                    else config.slider_percent
+                )
+                click_x = int(left + slider_percent * width)
+                click_y = int(top + height / 2)
+                logger.info(
+                    f"Border track found {match.bbox}; clicking {slider_percent:.3f} => ({click_x},{click_y})"
+                )
+                ui.click_point((click_x, click_y))
+                safe_sleep(config.action_delay, safety)
+                correct_path = resolve_template_path(
+                    config.paths.templates["correct_border_track_value"]
+                )
+                correct_threshold = min(config.template_threshold + 0.05, 0.99)
+                logger.info(
+                    f"Checking correct border value with threshold={correct_threshold:.2f}"
+                )
+                if find_template_on_screen(correct_path, correct_threshold):
+                    logger.info(
+                        "UI border-track test passed: correct border value detected"
+                    )
+                    return
+                raise SystemExit(
+                    f"Correct border value template not found after click: {correct_path}"
+                )
             make_it_path = resolve_template_path(config.paths.templates["make_it"])
             match = find_template_on_screen(make_it_path, config.template_threshold)
             if not match:
@@ -1339,7 +1407,11 @@ def main() -> None:
             shopify_config = load_shopify_config(config_data)
             require_shopify_config(shopify_config)
             client = ShopifyClient(shopify_config)
-            from .runner import clear_start_back_later, maybe_clear_stuck_print_page
+            from .runner import (
+                clear_start_back_later,
+                cleanup_app_storage,
+                maybe_clear_stuck_print_page,
+            )
             from . import ui
 
             # Enable q kill switch for watch mode.
@@ -1427,6 +1499,11 @@ def main() -> None:
                             )
                     else:
                         logger.info("WATCH: no printable orders found")
+                        cleanup_app_storage(
+                            config.app_storage.dir,
+                            config.app_storage.retention_days,
+                            logger,
+                        )
 
                 except (StopRequested, KeyboardInterrupt):
                     break

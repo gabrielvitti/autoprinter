@@ -71,8 +71,19 @@ BACKGROUND_THEMES: Dict[str, str] = {
     "all_the_feels": "All The Feels",
     "daily_paws": "Daily Paws",
     "fantasy": "Fantasy",
+    "mischief_maker": "Mischief Makers",
+    "silly_hours": "Silly Hours",
+    "spooky_paws": "Spooky Paws",
+    "autumn_days": "Autumn Days",
+    "autumn": "Autumn Days",
+    "winter_chills": "Winter Chills",
     "lazy_days": "Lazy Days",
-    "may_blooms": "May Blooms",
+    "tropical_tails": "Tropical Tails",
+    "tropicaltails": "Tropical Tails",
+    "world_cup": "World Cup",
+    "worldcup": "World Cup",
+    "july_jams": "July Jams",
+    "julyjams": "July Jams",
     "jurassic_paws": "Jurassic Paws",
     "beach_day": "Beach Day",
     "pet_thank_you": "Pet Thank You",
@@ -84,8 +95,19 @@ BACKGROUND_FILES: Dict[str, str] = {
     "all_the_feels": "_all_the_feels.png",
     "daily_paws": "_daily_paws.png",
     "fantasy": "_fantasy.png",
+    "mischief_maker": "_mischief_maker.png",
+    "silly_hours": "_silly_hours.png",
+    "spooky_paws": "_spooky_paws.png",
+    "autumn_days": "_autumn_days.png",
+    "autumn": "_autumn_days.png",
+    "winter_chills": "_winter_chills.png",
     "lazy_days": "_lazy_days.png",
-    "may_blooms": "_may_blooms.png",
+    "tropical_tails": "TropicalTailsBackground.png",
+    "tropicaltails": "TropicalTailsBackground.png",
+    "world_cup": "World_Cup_Background.png",
+    "worldcup": "World_Cup_Background.png",
+    "july_jams": "_july_jams.png",
+    "julyjams": "_july_jams.png",
     "jurassic_paws": "_jurassic_paws.png",
     "beach_day": "_beach_day.png",
     "pet_thank_you": "Pet-Thank-You.png",
@@ -433,6 +455,8 @@ class ShopifyClient:
                 name
                 createdAt
                 displayFulfillmentStatus
+                cancelledAt
+                closedAt
                 tags
                 customAttributes {
                   key
@@ -458,6 +482,10 @@ class ShopifyClient:
               id
               name
               createdAt
+              displayFulfillmentStatus
+              cancelledAt
+              closedAt
+              tags
               customAttributes {
                 key
                 value
@@ -478,6 +506,10 @@ class ShopifyClient:
                 id
                 name
                 createdAt
+                displayFulfillmentStatus
+                cancelledAt
+                closedAt
+                tags
                 customAttributes {
                   key
                   value
@@ -501,6 +533,10 @@ class ShopifyClient:
               id
               name
               createdAt
+              displayFulfillmentStatus
+              cancelledAt
+              closedAt
+              tags
               metafield(namespace: $namespace, key: $key) {
                 type
                 value
@@ -523,6 +559,10 @@ class ShopifyClient:
                 id
                 name
                 createdAt
+                displayFulfillmentStatus
+                cancelledAt
+                closedAt
+                tags
                 metafield(namespace: $namespace, key: $key) {
                   type
                   value
@@ -1058,30 +1098,36 @@ def guess_suffix_from_url(url: str) -> str:
     return ".png"
 
 
-def background_theme_from_url(url: str) -> str:
+def _background_key_from_url(url: str) -> str:
+    """Return the background key encoded in an asset URL."""
     if not url:
-        return BACKGROUND_THEMES["daily_paws"]
-    lowered = url.casefold().replace("-", "_")
-    for key, label in BACKGROUND_THEMES.items():
-        if key in lowered:
-            return label
-    return BACKGROUND_THEMES["daily_paws"]
+        return "daily_paws"
+    lowered = url.casefold()
+    # Silly Hours currently uses a `silly-hours_...` prefix. Match both words
+    # so separator or capitalization changes do not break theme detection.
+    if "silly" in lowered and "hours" in lowered:
+        return "silly_hours"
+    # Special case: World Cup can appear in various forms (world-cup, world_cup, etc.)
+    if "world" in lowered and "cup" in lowered:
+        return "world_cup"
+    # Generic key-based matching with normalized hyphens/underscores
+    lowered_normalized = lowered.replace("-", "_")
+    for key in BACKGROUND_THEMES:
+        if key == "world_cup":
+            continue  # Already handled above
+        if key in lowered_normalized:
+            return key
+    return "daily_paws"
+
+
+def background_theme_from_url(url: str) -> str:
+    return BACKGROUND_THEMES[_background_key_from_url(url)]
 
 
 def background_image_path_from_url(url: str) -> str:
-    if not url:
-        filename = BACKGROUND_FILES["daily_paws"]
-    else:
-        lowered = url.casefold().replace("-", "_")
-        filename = ""
-        for key, name in BACKGROUND_FILES.items():
-            if key in lowered:
-                filename = name
-                break
-        if not filename:
-            filename = BACKGROUND_FILES["daily_paws"]
+    filename = BACKGROUND_FILES[_background_key_from_url(url)]
     root = Path(__file__).resolve().parents[2]
-    return str((root / "templates" / "backgrounds" / filename).resolve())
+    return str((root / "templates" / "Backgrounds" / filename).resolve())
 
 
 def print_assets_with_bot(
