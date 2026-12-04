@@ -117,6 +117,7 @@ capture_printqueue:
   poll_seconds: 0.3
 
 notifications:
+  speech_enabled: true  # Set false to silence spoken announcements; logs and push alerts stay on.
   later_url: ""
   tesseract_path: "C:\\Program Files\\Tesseract-OCR\\tesseract.exe"
 

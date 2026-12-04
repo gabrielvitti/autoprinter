@@ -328,6 +328,33 @@ class SupplyTrackingTests(unittest.TestCase):
             self.assertEqual(usage.position, 17)
 
 
+class SpeechNotificationTests(unittest.TestCase):
+    def test_disabled_speech_keeps_logs_and_push_warnings(self) -> None:
+        cfg = {"notifications": {"speech_enabled": False}}
+        with (
+            mock.patch.object(order_fulfill, "load_config", return_value=cfg),
+            mock.patch.object(order_fulfill.subprocess, "run") as say,
+            mock.patch("builtins.print") as log,
+            mock.patch.object(order_fulfill, "notify") as notify,
+        ):
+            order_fulfill._report_supply_warnings(cfg, ["Paper is low."])
+        say.assert_not_called()
+        log.assert_called_once_with("Paper is low.", flush=True)
+        notify.assert_called_once_with(cfg, "Paper is low.")
+
+    def test_speech_defaults_on_and_can_be_enabled(self) -> None:
+        for cfg in ({}, {"notifications": {}}, {"notifications": {"speech_enabled": True}}):
+            with (
+                self.subTest(cfg=cfg),
+                mock.patch.object(order_fulfill, "load_config", return_value=cfg),
+                mock.patch.object(order_fulfill.subprocess, "run") as say,
+                mock.patch("builtins.print"),
+            ):
+                order_fulfill._announce_daemon_status("Completed order #42.")
+            self.assertEqual(say.call_count, 1)
+            self.assertEqual(say.call_args.args[0], ["/usr/bin/say", "Completed order #42."])
+
+
 class OrderFulfillProgressTests(unittest.TestCase):
     def test_parse_assets_value_reads_quantity_from_url(self) -> None:
         assets = shopify.parse_assets_value(

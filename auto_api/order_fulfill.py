@@ -34,6 +34,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1638,6 +1639,7 @@ def _safe_sync_shopify_tracking(
 ) -> bool:
     try:
         _sync_shopify_tracking(order, assets, ledger, client=client, sc=sc)
+        ledger.pop("shopify_sync_error", None)
         return True
     except Exception as exc:
         ledger["shopify_sync_error"] = str(exc)
@@ -2095,7 +2097,7 @@ def reconcile_order(order_name: str, *, confirm: bool = False) -> dict:
     )
     changed = changed or retried
     assets = _parse_asset_rows(ledger.get("plan_assets"))
-    if assets and (changed or not ledger.get("progress_status") or not ledger.get("plan_assets")):
+    if assets and (changed or ledger.get("shopify_sync_error") or not ledger.get("progress_status") or not ledger.get("plan_assets")):
         changed = _safe_sync_shopify_tracking(
             order={"id": ledger["order_id"]},
             assets=assets,
@@ -2122,6 +2124,8 @@ def watch_order(
     prefetch_exclude_tags: Optional[list[str]] = None,
     prefetch_fulfillment_status: str = "",
     prefetch_limit: int = 0,
+    prefetch_allowed: Optional[Callable[[], bool]] = None,
+    prefetch_threads: Optional[list[threading.Thread]] = None,
 ) -> dict:
     ledger = load_ledger(order_name)
     if not ledger:
@@ -2168,7 +2172,7 @@ def watch_order(
             confirm_label=confirm_label,
         )
         changed = changed or retried
-        if assets and (changed or not ledger.get("progress_status") or not ledger.get("plan_assets")):
+        if assets and (changed or ledger.get("shopify_sync_error") or not ledger.get("progress_status") or not ledger.get("plan_assets")):
             changed = _safe_sync_shopify_tracking(
                 order={"id": ledger["order_id"]},
                 assets=assets,
@@ -2183,7 +2187,7 @@ def watch_order(
         if _order_is_terminal(ledger):
             return ledger
 
-        if prefetch_next and not prefetch_fired:
+        if prefetch_next and not prefetch_fired and (prefetch_allowed is None or prefetch_allowed()):
             # ledger["sheets"] are plain JSON dicts (not Sheet dataclass
             # instances), so compute this the dict-safe way rather than
             # calling _remaining_sheet_copies (which does attribute access).
@@ -2193,7 +2197,7 @@ def watch_order(
             )
             if remaining_copies <= 1:
                 prefetch_fired = True
-                threading.Thread(
+                prefetch_thread = threading.Thread(
                     target=_prefetch_next_order,
                     kwargs=dict(
                         active_order_id=ledger["order_id"],
@@ -2204,7 +2208,10 @@ def watch_order(
                     ),
                     name="prefetch-next-order",
                     daemon=True,
-                ).start()
+                )
+                if prefetch_threads is not None:
+                    prefetch_threads.append(prefetch_thread)
+                prefetch_thread.start()
 
         counts = queue_monitor.count_job_states(rows)
         printer_fail_state = queue_monitor.printer_is_in_fail_state(cursor.recent_lines())
@@ -2505,10 +2512,13 @@ def _sleep_until(
     *,
     stop_check: Optional[Callable[[], None]] = None,
     quantum: float = 0.5,
+    wake_check: Optional[Callable[[], bool]] = None,
 ) -> None:
     while time.time() < deadline:
         if stop_check:
             stop_check()
+        if wake_check and wake_check():
+            return
         time.sleep(min(max(0.1, quantum), max(0.0, deadline - time.time())))
 
 
@@ -2745,6 +2755,8 @@ def _prefetch_next_order(
 def _announce_daemon_status(message: str) -> None:
     print(message, flush=True)
     try:
+        if not (load_config().get("notifications") or {}).get("speech_enabled", True):
+            return
         subprocess.run(
             ["/usr/bin/say", message],
             stdout=subprocess.DEVNULL,
@@ -2793,6 +2805,11 @@ def cmd_daemon(args) -> int:
     stop_monitor.start()
     next_maintenance_at = time.time()
     batch_orders: dict[str, bool] = {}
+    draining = False
+    prefetch_threads: list[threading.Thread] = []
+    completion_pending: set[str] = set()
+    failed_orders: set[str] = set()
+    queue_failed = False
     supply_tracker = supply_tracking.SupplyTracker()
     next_supply_poll = 0.0
 
@@ -2811,15 +2828,30 @@ def cmd_daemon(args) -> int:
             return
         _report_supply_warnings(cfg, warnings)
 
+    def request_shutdown(_signum, _frame) -> None:
+        nonlocal draining
+        if draining:
+            raise KeyboardInterrupt
+        draining = True
+        print("\nFinishing queued orders and any in-progress prefetch, then exiting. "
+              "Press Ctrl+C again to interrupt immediately.", flush=True)
+
+    print("Ctrl+C once: finish queued orders and exit. Ctrl+C again: interrupt immediately.", flush=True)
     if stop_monitor.enabled:
-        print(f"Daemon running. Hold Q for {args.q_hold_seconds:.1f}s to stop.")
+        print(f"Daemon running. Hold Q for {args.q_hold_seconds:.1f}s to stop immediately.")
     else:
         print("Daemon running. Q hold stop is unavailable because pynput could not be loaded.")
 
+    previous_sigint = signal.signal(signal.SIGINT, request_shutdown)
     try:
         while True:
             try:
                 check_daemon()
+                prefetch_threads[:] = [thread for thread in prefetch_threads if thread.is_alive()]
+                # A prefetch can still be searching, before it creates a ledger or live row.
+                if draining and prefetch_threads:
+                    _sleep_until(time.time() + 0.5, stop_check=check_daemon)
+                    continue
                 if time.time() >= next_maintenance_at:
                     run_maintenance(cfg)
                     next_maintenance_at = time.time() + MAINTENANCE_INTERVAL_SECONDS
@@ -2832,7 +2864,10 @@ def cmd_daemon(args) -> int:
                         print(f"Ignoring stale active order {active['order_name']}: {skip_reason}")
                         continue
                     rows = _read_jobs_rows()
-                    if not _queue_has_live_work(rows):
+                    if not _queue_has_live_work(rows) and not draining:
+                        if prefetch_threads:
+                            _sleep_until(time.time() + 0.5, stop_check=check_daemon)
+                            continue
                         print(f"Resuming {active['order_name']} ({active['order_id']})")
                         _queue_order_for_daemon(
                             active["order_id"],
@@ -2851,16 +2886,33 @@ def cmd_daemon(args) -> int:
                         prefetch_exclude_tags=exclude_tags,
                         prefetch_fulfillment_status=fulfillment_status,
                         prefetch_limit=args.limit,
+                        prefetch_allowed=lambda: not draining,
+                        prefetch_threads=prefetch_threads,
                     )
                     order_id = active["order_id"]
                     all_printed = bool(finished.get("all_printed"))
                     if all_printed and not batch_orders.get(order_id):
                         _announce_daemon_status(f"Completed order {active['order_name']}.")
                     batch_orders[order_id] = all_printed
+                    if all_printed:
+                        failed_orders.discard(active["order_name"])
+                        if not finished.get("order_labeled") or finished.get("shopify_sync_error"):
+                            completion_pending.add(active["order_name"])
+                        else:
+                            completion_pending.discard(active["order_name"])
+                    else:
+                        failed_orders.add(active["order_name"])
                     continue
 
                 rows = _read_jobs_rows()
-                if _queue_has_live_work(rows):
+                if _queue_has_live_work(rows) and not (draining and queue_failed):
+                    if draining:
+                        queue_failed = not watch_untracked_queue(
+                            poll_seconds=args.poll_seconds,
+                            idle_refresh_seconds=args.idle_refresh_seconds,
+                            stop_check=check_daemon,
+                        )
+                        continue
                     recent_log_lines = queue_monitor.read_recent_log_lines()
                     rows, _retried = _maybe_retry_failed_rows(
                         rows,
@@ -2883,6 +2935,25 @@ def cmd_daemon(args) -> int:
                     )
                     continue
 
+                if prefetch_threads:
+                    _sleep_until(time.time() + 0.5, stop_check=check_daemon)
+                    continue
+
+                if draining:
+                    for order_name in list(completion_pending):
+                        finished = reconcile_order(order_name, confirm=True)
+                        if finished.get("all_printed") and finished.get("order_labeled") and not finished.get("shopify_sync_error"):
+                            completion_pending.discard(order_name)
+                    if completion_pending:
+                        print("Waiting for Shopify completion updates: " + ", ".join(sorted(completion_pending)), flush=True)
+                        _sleep_until(time.time() + max(5.0, args.poll_seconds), stop_check=check_daemon)
+                        continue
+                    if queue_failed or failed_orders:
+                        print("Stopped after queued work. Some sheets failed; saved progress is retained.", flush=True)
+                        return 1
+                    print("Finished queued orders; progress saved and Shopify updated. Safe to shut down.", flush=True)
+                    return 0
+
                 order = _next_shopify_order_to_queue(
                     client,
                     sc,
@@ -2891,7 +2962,7 @@ def cmd_daemon(args) -> int:
                     exclude_tags=exclude_tags,
                     fulfillment_status=fulfillment_status,
                 )
-                if order:
+                if order and not draining:
                     print(f"Queueing {order['name']} from Shopify")
                     _queue_order_for_daemon(
                         order["id"],
@@ -2916,6 +2987,7 @@ def cmd_daemon(args) -> int:
                 _sleep_until(
                     time.time() + max(10.0, float(args.interval)),
                     stop_check=check_daemon,
+                    wake_check=lambda: draining,
                 )
             except DaemonStopRequested:
                 raise
@@ -2936,7 +3008,11 @@ def cmd_daemon(args) -> int:
     except DaemonStopRequested:
         print("Daemon stopped by Q hold.")
         return 0
+    except KeyboardInterrupt:
+        print("Interrupted immediately. Queued sheets may still print; completion tracking has stopped.", flush=True)
+        return 130
     finally:
+        signal.signal(signal.SIGINT, previous_sigint)
         stop_monitor.stop()
 
 
